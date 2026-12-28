@@ -83,10 +83,10 @@ npm run start:worker:prod                # Run the compiled video worker
 npm run migration:run                    # Apply pending migrations
 npm run openapi:export                   # Update openapi.json after changing a route or DTO
 
-npm test                                 # Unit tests
-npm run test:watch                       # Unit tests in watch mode
+npm test                                 # Unit and integration tests
+npm run test:watch                       # Unit and integration tests in watch mode
 npm run test:cov                         # Coverage report
-npm run test:e2e                         # End-to-end tests (always with --runInBand)
+npm run test:e2e                         # End-to-end tests
 
 npx tsc --noEmit                         # Type-check (required before declaring a task done)
 npm run lint                             # ESLint with auto-fix
@@ -105,14 +105,14 @@ curl http://localhost:3000
 
 ### Test execution
 
-Integration and e2e suites share a single test database, which is also the development one: they delete its data and the stored files of its videos. They **must** be run with `--runInBand`:
+Integration and e2e suites share a single test database, which is also the development one: they delete its data and the stored files of its videos. They **must** run one at a time, which `maxWorkers: 1` in the Jest configuration already guarantees:
 
 ```bash
-docker compose exec nestjs-api npm test -- --runInBand
-docker compose exec nestjs-api npm run test:e2e -- --runInBand
+docker compose exec nestjs-api npm test
+docker compose exec nestjs-api npm run test:e2e
 ```
 
-Parallel execution causes FK violations, deadlocks, and cross-suite contamination because suites truncate or seed shared tables concurrently.
+Never run the two commands at the same time. Parallel execution causes FK violations, deadlocks, and cross-suite contamination because suites truncate or seed shared tables concurrently.
 
 During active development, run only the tests related to the file being changed (`npm test -- path/to/file.spec.ts`). Before declaring a task done, run the full suite — see the global `CLAUDE.md` → "Definition of Done (Technical)".
 
@@ -141,6 +141,7 @@ Conventions for **how to write** each kind of test (mocking patterns, AAA struct
 These settings are required in `package.json` (jest config) and `test/jest-e2e.json` for the project's tests to work correctly:
 
 - `setupFiles: ["dotenv/config", ".../src/test/setup-env.ts"]`, in this order. Without `dotenv/config`, `.env` is not loaded inside the Jest process. `DB_HOST`, `JWT_SECRET`, etc. fall back to undefined or to the host's `localhost`, breaking container-to-container DNS. `setup-env.ts` gives the tests their own queues, so they do not compete with the running `video-worker`, and signs URLs with the internal storage address, because tests run inside the Docker network.
+- `maxWorkers: 1` — runs one suite at a time, because all of them share the same database.
 - `testRegex: '.*\\.(spec|integration-spec)\\.ts$'` — covers both unit (`*.spec.ts`) and integration (`*.integration-spec.ts`) suffixes.
 
 Do not add new test-file suffixes; if a new test type is needed, update the regex deliberately.
