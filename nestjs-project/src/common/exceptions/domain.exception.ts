@@ -48,3 +48,65 @@ export class TokenReuseDetectedException extends DomainException {
     );
   }
 }
+
+export class VideoNotFoundException extends DomainException {
+  constructor() {
+    super('VIDEO_NOT_FOUND', 404, 'Video not found');
+  }
+}
+
+export class ChannelNotFoundException extends DomainException {
+  constructor() {
+    super('CHANNEL_NOT_FOUND', 404, 'Channel not found');
+  }
+}
+
+export class VideoOwnershipRequiredException extends DomainException {
+  constructor() {
+    super(
+      'VIDEO_OWNERSHIP_REQUIRED',
+      403,
+      'Only the video owner can perform this action',
+    );
+  }
+}
+
+export class VideoNotReadyException extends DomainException {
+  constructor() {
+    super('VIDEO_NOT_READY', 409, 'Video is not ready');
+  }
+}
+
+export class InvalidPartNumberException extends DomainException {
+  constructor() {
+    super('INVALID_PART_NUMBER', 400, 'Part number is out of range');
+  }
+}
+
+export class UploadAlreadyCompletedException extends DomainException {
+  constructor() {
+    super('UPLOAD_ALREADY_COMPLETED', 409, 'Upload has already been completed');
+  }
+}
+
+export class UploadIncompleteException extends DomainException {
+  constructor() {
+    super('UPLOAD_INCOMPLETE', 409, 'Upload has missing or invalid parts');
+  }
+}
+
+export class UploadExpiredException extends DomainException {
+  constructor() {
+    super('UPLOAD_EXPIRED', 409, 'Upload has expired');
+  }
+}
+
+export class ProcessingQueueUnavailableException extends DomainException {
+  constructor() {
+    super(
+      'PROCESSING_QUEUE_UNAVAILABLE',
+      503,
+      'Processing queue is unavailable, try again',
+    );
+  }
+}

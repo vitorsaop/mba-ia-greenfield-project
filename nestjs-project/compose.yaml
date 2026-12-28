@@ -12,6 +12,31 @@ services:
         condition: service_healthy
       mailpit:
         condition: service_started
+      storage:
+        condition: service_healthy
+      queue:
+        condition: service_healthy
+
+  # Reinicia até conseguir subir: em um clone novo, as dependências ainda não
+  # foram instaladas. Depois de mudar o código, reinicie este serviço.
+  video-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    # Sem npm no comando: ele encerraria o worker sem esperar o job em andamento.
+    command: node -r ts-node/register src/worker.ts
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    volumes:
+      - .:/home/node/app
+    depends_on:
+      db:
+        condition: service_healthy
+      storage:
+        condition: service_healthy
+      queue:
+        condition: service_healthy
 
   db:
     image: postgres:17
@@ -33,4 +58,45 @@ services:
       - "1025:1025"
       - "8025:8025"
 
+  # A imagem oficial minio/minio não pode mais ser baixada. Esta é a edição
+  # comunitária mantida pela Chainguard, fixada por digest.
+  storage:
+    image: cgr.dev/chainguard/minio@sha256:a983f12acfd924339915814eac52147034055aaf58d3f1374f1f51dd4a1bc8e9
+    command: server /data --console-address :9001
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      - MINIO_ROOT_USER=streamtube
+      - MINIO_ROOT_PASSWORD=streamtube
+    volumes:
+      - storage-data:/data
+    healthcheck:
+      # A imagem não traz curl nem wget: basta conseguir abrir a conexão.
+      test: ["CMD-SHELL", "(exec 3<>/dev/tcp/127.0.0.1/9000)"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
+  storage-init:
+    image: cgr.dev/chainguard/minio-client@sha256:58b0008d2ad5b459cd384453030c8348b4002f592c3f85bb32e71f5e20b6538d
+    command: mb --ignore-existing storage/streamtube-videos
+    environment:
+      - MC_HOST_storage=http://streamtube:streamtube@storage:9000
+    depends_on:
+      storage:
+        condition: service_healthy
+    restart: on-failure
+
+  queue:
+    image: softwaremill/elasticmq-native:1.7.1
+    volumes:
+      - ./docker/elasticmq.conf:/opt/elasticmq.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null 'http://127.0.0.1:9324/?Action=ListQueues'"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  storage-data:

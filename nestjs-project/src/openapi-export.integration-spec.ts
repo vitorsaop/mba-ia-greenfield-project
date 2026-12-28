@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { OpenAPIObject } from '@nestjs/swagger';
 import { exportSpec } from './openapi-export';
 
 describe('exportSpec (integration)', () => {
@@ -127,5 +128,80 @@ describe('exportSpec (integration)', () => {
         expect((operation.summary as string).length).toBeGreaterThan(0);
       }
     }
+  });
+
+  describe('video routes', () => {
+    const authenticated = [{ 'access-token': [] }];
+    const errorSchema = { $ref: '#/components/schemas/ApiErrorEnvelope' };
+
+    it.each([
+      {
+        method: 'post' as const,
+        path: '/videos',
+        security: authenticated,
+        statuses: ['201', '400', '401', '404', '429'],
+      },
+      {
+        method: 'post' as const,
+        path: '/videos/{publicId}/upload/part-urls',
+        security: authenticated,
+        statuses: ['200', '400', '401', '403', '404', '409', '429'],
+      },
+      {
+        method: 'get' as const,
+        path: '/videos/{publicId}/upload',
+        security: authenticated,
+        statuses: ['200', '401', '403', '404', '409', '429'],
+      },
+      {
+        method: 'post' as const,
+        path: '/videos/{publicId}/upload/complete',
+        security: authenticated,
+        statuses: ['202', '401', '403', '404', '409', '429', '503'],
+      },
+      {
+        method: 'get' as const,
+        path: '/videos/{publicId}',
+        security: undefined,
+        statuses: ['200', '404', '409', '429'],
+      },
+      {
+        method: 'get' as const,
+        path: '/videos/{publicId}/stream',
+        security: undefined,
+        statuses: ['302', '404', '409', '429'],
+      },
+      {
+        method: 'get' as const,
+        path: '/videos/{publicId}/download',
+        security: undefined,
+        statuses: ['302', '404', '409', '429'],
+      },
+    ])(
+      'documents the access and the responses of $method $path',
+      ({ method, path, security, statuses }) => {
+        const { paths } = document as unknown as OpenAPIObject;
+        const operation = paths[path]?.[method];
+
+        expect(operation?.security).toEqual(security);
+        expect(Object.keys(operation?.responses ?? {}).sort()).toEqual(
+          statuses,
+        );
+        for (const status of statuses.filter((code) => code >= '400')) {
+          expect(operation?.responses[status]).toMatchObject({
+            content: { 'application/json': { schema: errorSchema } },
+          });
+        }
+      },
+    );
+
+    it('documents only the seven video routes', () => {
+      const { paths } = document as unknown as OpenAPIObject;
+      const operations = Object.entries(paths)
+        .filter(([path]) => path.startsWith('/videos'))
+        .flatMap(([, methods]) => Object.keys(methods));
+
+      expect(operations).toHaveLength(7);
+    });
   });
 });
