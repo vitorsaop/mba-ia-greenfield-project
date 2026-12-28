@@ -7,12 +7,17 @@
 After starting infrastructure, always confirm the containers are up before proceeding:
 
 ```bash
-docker compose ps   # all services must show status "running"
+docker compose ps   # all services must show status "running" (storage-init is not listed: it exits when done)
 ```
 
 Then verify each infrastructure service is actually ready to accept connections — not just running:
 
 - **PostgreSQL:** `docker compose exec db pg_isready -U streamtube` — expect `accepting connections`
+- **Storage (MinIO):** `curl -I http://localhost:9000/minio/health/live` — expect `200`
+- **Queue (ElasticMQ):** `docker compose exec queue wget -q -O - 'http://127.0.0.1:9324/?Action=ListQueues'` — expect the `video-processing` queues
+- **Video worker:** `docker compose logs video-worker` — expect `Waiting for video jobs`
+
+`storage-init` creates the bucket and exits; `Exited (0)` is its normal status. The video worker starts with the infrastructure, because it has no HTTP server. In a new clone it restarts until `npm install` finishes.
 
 Only start the NestJS dev server (`npm run start:dev`) when the user **explicitly** asks to run the application — never as part of "start the environment".
 
@@ -21,11 +26,17 @@ Only start the NestJS dev server (`npm run start:dev`) when the user **explicitl
 This project runs inside Docker. Always use the container for development:
 
 ```bash
+# Create the environment file (first time only)
+cp .env.example .env
+
 # Start containers
 docker compose up -d
 
 # Install dependencies (first time only)
 docker compose exec nestjs-api npm install
+
+# Create or update the tables (first time and after new migrations)
+docker compose exec nestjs-api npm run migration:run
 
 # Run the dev server (watch mode)
 docker compose exec nestjs-api npm run start:dev
@@ -33,7 +44,12 @@ docker compose exec nestjs-api npm run start:dev
 
 Services:
 - `nestjs-api` — NestJS API, port `3000`
+- `video-worker` — processes videos with FFmpeg, same image as the API, no port
 - `db` — PostgreSQL 17, port `5432`, database `streamtube`, user/password `streamtube`
+- `storage` — MinIO (S3), API on port `9000`, console on port `9001`, user/password `streamtube`
+- `storage-init` — creates the `streamtube-videos` bucket and exits
+- `queue` — ElasticMQ (SQS), port `9324`, only inside the Docker network; queues in `docker/elasticmq.conf`
+- `mailpit` — receives the e-mails sent in development, port `8025`
 
 All verification and teardown commands run on the **host machine**:
 
@@ -46,6 +62,7 @@ docker compose exec db pg_isready -U streamtube
 
 # Check container logs
 docker compose logs nestjs-api
+docker compose logs video-worker
 docker compose logs db
 
 # Tear down the entire environment
@@ -62,6 +79,9 @@ docker compose down
 npm run start:dev                        # Dev server with hot-reload
 npm run build                            # Compile to dist/
 npm run start:prod                       # Run compiled build
+npm run start:worker:prod                # Run the compiled video worker
+npm run migration:run                    # Apply pending migrations
+npm run openapi:export                   # Update openapi.json after changing a route or DTO
 
 npm test                                 # Unit tests
 npm run test:watch                       # Unit tests in watch mode
@@ -78,17 +98,18 @@ npm run format                           # Prettier formatting
 ```bash
 docker compose ps
 docker compose logs nestjs-api
+docker compose restart video-worker      # Required after changing code that the worker uses
 docker compose exec db pg_isready -U streamtube
 curl http://localhost:3000
 ```
 
 ### Test execution
 
-Integration and e2e suites share a single test database. They **must** be run with `--runInBand`:
+Integration and e2e suites share a single test database, which is also the development one: they delete its data and the stored files of its videos. They **must** be run with `--runInBand`:
 
 ```bash
 docker compose exec nestjs-api npm test -- --runInBand
-docker compose exec nestjs-api npm run test:e2e   # already configured
+docker compose exec nestjs-api npm run test:e2e -- --runInBand
 ```
 
 Parallel execution causes FK violations, deadlocks, and cross-suite contamination because suites truncate or seed shared tables concurrently.
@@ -99,7 +120,7 @@ During active development, run only the tests related to the file being changed 
 
 Commands that never exit (dev server, watch modes) must be run in background in the Bash tool — otherwise the agent blocks indefinitely waiting for the process to return.
 
-This applies to: `start:dev`, `start:prod`, `test:watch`, and any other persistent process.
+This applies to: `start:dev`, `start:prod`, `start:worker`, `start:worker:prod`, `test:watch`, and any other persistent process.
 
 ## Test Type Selection
 
@@ -119,7 +140,7 @@ Conventions for **how to write** each kind of test (mocking patterns, AAA struct
 
 These settings are required in `package.json` (jest config) and `test/jest-e2e.json` for the project's tests to work correctly:
 
-- `setupFiles: ["dotenv/config"]` — without this, `.env` is not loaded inside the Jest process. `DB_HOST`, `JWT_SECRET`, etc. fall back to undefined or to the host's `localhost`, breaking container-to-container DNS.
+- `setupFiles: ["dotenv/config", ".../src/test/setup-env.ts"]`, in this order. Without `dotenv/config`, `.env` is not loaded inside the Jest process. `DB_HOST`, `JWT_SECRET`, etc. fall back to undefined or to the host's `localhost`, breaking container-to-container DNS. `setup-env.ts` gives the tests their own queues, so they do not compete with the running `video-worker`, and signs URLs with the internal storage address, because tests run inside the Docker network.
 - `testRegex: '.*\\.(spec|integration-spec)\\.ts$'` — covers both unit (`*.spec.ts`) and integration (`*.integration-spec.ts`) suffixes.
 
 Do not add new test-file suffixes; if a new test type is needed, update the regex deliberately.
@@ -148,6 +169,31 @@ NestJS with standard module structure. Source lives in `src/`, compiled output i
 
 - Each domain feature gets its own module (e.g., `UsersModule`, `VideosModule`) registered in `AppModule`
 - Controllers handle HTTP routing; Services hold business logic; both are scoped to their module
+- `AppModule` (`src/main.ts`) is the API; `WorkerModule` (`src/worker.ts`) is the video worker, without HTTP. Both use `DatabaseModule`
+
+### Videos
+
+A video goes through `draft` → `processing` → `ready` or `failed`. The client sends the file in 64 MiB parts straight to the storage, so it never passes through the API.
+
+| Route | Access | Purpose |
+|-------|--------|---------|
+| `POST /videos` | Authenticated | Creates the draft and starts the upload |
+| `POST /videos/:publicId/upload/part-urls` | Owner | Signs the URLs to send the parts |
+| `GET /videos/:publicId/upload` | Owner | Parts received and processing status |
+| `POST /videos/:publicId/upload/complete` | Owner | Assembles the file and queues the job |
+| `GET /videos/:publicId` | Public | Video details |
+| `GET /videos/:publicId/stream` | Public | Redirects to the file, with `Range` support |
+| `GET /videos/:publicId/download` | Public | Redirects to the file, with its original name |
+
+| Folder | Responsibility |
+|--------|----------------|
+| `src/videos/` | Routes, upload and access rules. Change a status only with `VideosRepository.transition`, and check access only with `VideoAccessService` |
+| `src/storage/` | `MultipartStorage` and `ObjectStorage` contracts, implemented with S3 |
+| `src/video-queue/` | `VideoJobPublisher` contract and job format, implemented with SQS |
+| `src/media/` | `MediaProcessor` contract, implemented with FFmpeg |
+| `src/video-processing/` | Queue consumer and processing rules, used only by the worker |
+
+A job that fails is tried 3 times. Then it goes to the dead-letter queue, and the worker marks the video as `failed`. An invalid file fails on the first attempt.
 
 ## Code Conventions
 

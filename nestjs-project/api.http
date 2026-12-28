@@ -118,3 +118,67 @@ Content-Type: {{contentType}}
   "token": "{{resetToken}}",
   "new_password": "new-password123"
 }
+
+
+###
+# ─────────────────────────────────────────────
+# ENVIO DE VÍDEO (exige login)
+# ─────────────────────────────────────────────
+
+### 10. Iniciar o envio — public_id capturado automaticamente
+# Salve um vídeo de até 64 MiB como video.mp4 nesta pasta e informe o tamanho dele, em bytes, em file_size
+# @name createdVideo
+POST {{baseUrl}}/videos
+Authorization: Bearer {{accessToken}}
+Content-Type: {{contentType}}
+
+{
+  "title": "Meu vídeo",
+  "file_name": "video.mp4",
+  "file_size": 1048576,
+  "content_type": "video/mp4"
+}
+
+
+### 11. Obter as URLs para enviar as partes
+# @name partUrls
+POST {{baseUrl}}/videos/{{createdVideo.response.body.$.public_id}}/upload/part-urls
+Authorization: Bearer {{accessToken}}
+Content-Type: {{contentType}}
+
+{
+  "part_numbers": [1]
+}
+
+
+### 12. Enviar a parte direto ao storage
+PUT {{partUrls.response.body.$.parts[0].url}}
+
+< ./video.mp4
+
+
+### 13. Consultar as partes recebidas e o processamento
+GET {{baseUrl}}/videos/{{createdVideo.response.body.$.public_id}}/upload
+Authorization: Bearer {{accessToken}}
+
+
+### 14. Concluir o envio — o processamento começa em seguida
+POST {{baseUrl}}/videos/{{createdVideo.response.body.$.public_id}}/upload/complete
+Authorization: Bearer {{accessToken}}
+
+
+###
+# ─────────────────────────────────────────────
+# REPRODUÇÃO DE VÍDEO (pública, depois do processamento)
+# ─────────────────────────────────────────────
+
+### 15. Dados do vídeo
+GET {{baseUrl}}/videos/{{createdVideo.response.body.$.public_id}}
+
+
+### 16. Assistir
+GET {{baseUrl}}/videos/{{createdVideo.response.body.$.public_id}}/stream
+
+
+### 17. Baixar com o nome original
+GET {{baseUrl}}/videos/{{createdVideo.response.body.$.public_id}}/download
